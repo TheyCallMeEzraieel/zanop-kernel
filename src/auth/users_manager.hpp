@@ -1,5 +1,7 @@
 #pragma once
 
+#include "users.hpp"
+
 namespace users {
 	
 	constexpr uint16_t MAX_USERS = 32;
