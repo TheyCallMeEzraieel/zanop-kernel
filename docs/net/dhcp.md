@@ -30,7 +30,7 @@ Magic Cookie:
 1. DISCOVER:
  - Discover says: "Is there a DHCP server out there? I need an IP!"
    - Source IP: `0.0.0.0`
-   - Dest IP: `255.255.255.0`
+   - Dest IP: `255.255.255.255`
  - Payload: Your MAC address + Random Transaction ID
 
 2. OFFER:
@@ -49,7 +49,7 @@ Magic Cookie:
 
 ## Packet Structure
 > [!IMPORTANT]
-> You need to define a `struct` in C++ that matches the BOOTP/DHCP header (it is usually 300 bytes):
+> You need to define a `struct` in C++ that matches the BOOTP/DHCP wire layout (236-byte fixed header, followed by the magic cookie and options). Multi-byte fields must use network byte order; verify field offsets before serializing:
 > ```cpp
 > struct DhcpPacket {
 >     uint8_t op;
@@ -60,6 +60,7 @@ Magic Cookie:
 >     uint16_t secs;
 >     uint16_t flags;
 >     uint32_t ciaddr;
+>     uint32_t yiaddr;
 >     uint32_t siaddr;
 >     uint32_t giaddr;
 >     uint8_t chaddr[16];
