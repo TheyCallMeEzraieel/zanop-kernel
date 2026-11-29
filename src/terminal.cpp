@@ -18,6 +18,15 @@ bool pop(char& out) {
 }
 namespace Terminal {
 void init() { head = tail = 0; interrupted = false; }
+void flush_input() {
+    // Discard anything buffered (e.g. bytes left in the UART FIFO by the
+    // bootloader, or keys pressed during boot) so the first prompt starts
+    // with a clean line instead of eating the first typed character.
+    head = tail;
+    interrupted = false;
+    char scratch;
+    while (serial::try_read(scratch)) {}
+}
 void put(char character) {
     if (character == '\n') { VGA::writer.write_byte('\n'); serial::write('\r'); serial::write('\n'); return; }
     if (character == '\b') {
@@ -51,10 +60,14 @@ bool try_read(char& character) {
         input[tail] = value;
         tail = next;
     }
+    // Drain every pending serial byte, not just one: fast bursts arrive
+    // between calls and one-per-call loses the head of the line.
     char serial_character;
-    if (serial::try_read(serial_character)) {
+    while (serial::try_read(serial_character)) {
         const size_t next = (tail + 1) % INPUT_SIZE;
-        if (next != head) { input[tail] = serial_character; tail = next; }
+        if (next == head) break; // ring full; stop so nothing is overwritten
+        input[tail] = serial_character;
+        tail = next;
     }
     return pop(character);
 }
