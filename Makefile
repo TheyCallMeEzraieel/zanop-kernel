@@ -6,7 +6,8 @@ CXXFLAGS = --target=x86_64-elf -ffreestanding -nostdlib \
            -fno-exceptions -fno-rtti -fno-stack-protector \
            -mcmodel=large -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -no-pie -Isrc
 
-SRCS = src/main.cpp \
+# Sources that never depend on the graphical desktop stack.
+BASE_SRCS = src/main.cpp \
        src/drivers/vga.cpp \
        src/drivers/keyboard.cpp \
        src/drivers/mouse.cpp \
@@ -40,7 +41,12 @@ SRCS = src/main.cpp \
        src/apps/snake.cpp \
        src/apps/notes.cpp \
        src/auth/users_manager.cpp \
-       src/compositor_surface.cpp \
+       ../zanop-desktop-os/shell/src/legacy_shell.cpp
+
+# GUI stack: desktop shell, graphical installer, compositor and input.
+# Excluded (and ZANOP_NO_GUI defined) for `make no-gui`, which builds the
+# text-only zanop-server.iso that boots straight into the ECMXS shell.
+GUI_SRCS = src/compositor_surface.cpp \
        ../zanop-desktop-os/installer/src/installer.cpp \
        ../zanop-desktop-os/installer/src/vga_font.cpp \
        ../zanop-desktop-os/installer/src/gui.cpp \
@@ -50,10 +56,22 @@ SRCS = src/main.cpp \
        ../zanop-desktop-os/shell/src/taskbar.cpp \
        ../zanop-desktop-os/shell/src/launcher.cpp \
        ../zanop-desktop-os/shell/src/apps_gui.cpp \
-       ../zanop-desktop-os/shell/src/legacy_shell.cpp \
        ../zanop-desktop-os/compositor/src/window.cpp \
-       src/installer_installer.cpp 
-# DO NOT REMOVE      
+       src/installer_installer.cpp
+
+SRCS = $(BASE_SRCS)
+KERNEL_BIN = kernel.bin
+ISO_NAME = zanop.iso
+ifndef ZANOP_NO_GUI
+SRCS += $(GUI_SRCS)
+OBJDIR = build/gui
+else
+CXXFLAGS += -DZANOP_NO_GUI
+KERNEL_BIN = kernel-server.bin
+ISO_NAME = zanop-server.iso
+OBJDIR = build/server
+endif
+# DO NOT REMOVE            
 MISC = build/misc/AUTHORS \
        build/misc/CHANGELOG \
        build/misc/LICENSE.txt \
@@ -69,38 +87,63 @@ SRCS += src/posix/selftest.cpp
 SELFTEST_OBJS = user_programs.o
 endif
 
-OBJS = $(SRCS:.cpp=.o)
-OBJS += boot.o usermode_asm.o $(SELFTEST_OBJS)
+# Object files mirror the source tree under $(OBJDIR), so each build
+# variant keeps its own compiled objects.
+# src/foo/bar.cpp -> $(OBJDIR)/src/foo/bar.o
+# ../pkg/a/b.cpp  -> $(OBJDIR)/src/external/pkg/a/b.o (the "../" is
+# rewritten to "external/" so nothing escapes the object directory).
+OBJS = $(patsubst %.cpp,$(OBJDIR)/src/%.o,$(subst ../,external/,$(SRCS)))
+OBJS += $(OBJDIR)/boot.o $(OBJDIR)/usermode_asm.o $(patsubst %,$(OBJDIR)/%,$(SELFTEST_OBJS))
 
-all: kernel.bin
+all: $(KERNEL_BIN)
 
-boot.o: src/arch/x86_64/boot.asm
+$(OBJDIR)/boot.o: src/arch/x86_64/boot.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-usermode_asm.o: src/arch/x86_64/usermode.asm
+$(OBJDIR)/usermode_asm.o: src/arch/x86_64/usermode.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-user_programs.o: src/posix/user_programs.asm
+$(OBJDIR)/user_programs.o: src/posix/user_programs.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-%.o: %.cpp
+$(OBJDIR)/src/external/%.o: ../%.cpp
+	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-kernel.bin: $(OBJS) src/arch/x86_64/linker.ld
+$(OBJDIR)/src/src/%.o: src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OBJDIR):
+	mkdir -p $@
+
+$(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -f $(OBJS) usermode_asm.o user_programs.o kernel.bin tests/posix/test_posix
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix
 
-zanop.iso: kernel.bin isodir/boot/grub/grub.cfg $(MISC)
-	cp kernel.bin isodir/boot/kernel.bin
+$(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg $(MISC)
+	cp $(KERNEL_BIN) isodir/boot/kernel.bin
 	cp -r build/misc/. isodir/
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
-	grub-mkrescue -o zanop.iso isodir
-	md5sum zanop.iso > zanop.iso.md5
+	grub-mkrescue -o $(ISO_NAME) isodir
+	md5sum $(ISO_NAME) > $(ISO_NAME).md5
 
-run: zanop.iso
-	qemu-system-x86_64 -cdrom zanop.iso
+# Text-only server build: no desktop, no graphical installer; boots into
+# the ECMXS text shell. `make no-gui` produces zanop-server.iso.
+# Builds run in a separate object directory (build/server) so GUI and
+# no-GUI objects never mix -- switching targets never leaves stale
+# objects compiled with the wrong -DZANOP_NO_GUI flag.
+no-gui:
+	$(MAKE) ZANOP_NO_GUI=1 zanop-server.iso
+
+run-server: ZANOP_NO_GUI=1
+run-server: zanop-server.iso
+	qemu-system-x86_64 -cdrom zanop-server.iso
+
+run: $(ISO_NAME)
+	qemu-system-x86_64 -cdrom $(ISO_NAME)
 
 # Host-side unit tests for the portable POSIX core (no kernel, no QEMU).
 HOSTCXX ?= g++
@@ -119,11 +162,11 @@ SELFTEST_DISK ?= selftest-disk.img
 
 selftest:
 	$(MAKE) clean
-	$(MAKE) ZANOP_SELFTEST=1 zanop.iso
+	$(MAKE) ZANOP_SELFTEST=1 $(ISO_NAME)
 
 run-selftest: selftest
 	qemu-img create -f raw $(SELFTEST_DISK) 64M
-	qemu-system-x86_64 -cdrom zanop.iso -drive file=$(SELFTEST_DISK),format=raw,if=ide \
+	qemu-system-x86_64 -cdrom $(ISO_NAME) -drive file=$(SELFTEST_DISK),format=raw,if=ide \
 		-boot d -m 1024 -serial stdio
 
-.PHONY: all clean run test-posix selftest run-selftest
+.PHONY: all clean run run-server no-gui test-posix selftest run-selftest
