@@ -3,6 +3,7 @@
 #include "types.hpp"
 namespace Terminal {
 void init();
+void flush_input();
 void write(const char* text);
 void write_bytes(const uint8_t* bytes, size_t length);
 void put(char character);
