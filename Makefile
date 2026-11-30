@@ -78,7 +78,7 @@ MISC = build/misc/AUTHORS \
        build/misc/README \
        build/misc/licenses/AGPL.txt \
        build/misc/licenses/CC-BY-SA.txt \
-	   build/misc/licenses/WOBBLYDOODLE-OFL.txt
+	build/misc/licenses/WOBBLYDOODLE-OFL.txt
 
 # `make selftest` builds a kernel that runs the POSIX/ring-3 self-test at boot.
 ifdef ZANOP_SELFTEST
