@@ -22,7 +22,11 @@ struct ArpEntry {
 uint32_t local_ip();
 void set_ip(uint32_t ip);
 
-void init();
+// Renamed to arp_init()/arp_periodic(): the stack-wide Net::init() and
+// Net::periodic() live in net.cpp and call these. Avoids the previous
+// name collision (two Net::init definitions) that broke linking.
+void arp_init();
+void arp_periodic();
 
 // Look up `target_ip` in the cache. On a hit (and only then) `out_mac` is
 // filled in and true is returned. On a miss an ARP request is broadcast and

@@ -153,7 +153,7 @@ uint32_t local_ip() { return own_ip; }
 
 void set_ip(uint32_t ip) { own_ip = ip; }
 
-void init() {
+void arp_init() {
     for (size_t i = 0; i < CACHE_SIZE; ++i) {
         cache.entries[i].ip = 0;
         cache.entries[i].last_seen = 0;
@@ -163,6 +163,9 @@ void init() {
     now_ticks = 0;
     serial::write_string("arp: initialized\n");
 }
+
+// NOTE: the stack-wide Net::init()/Net::periodic() live in net.cpp; ARP's
+// cache clock is advanced from there (Net::periodic -> Arp::periodic).
 
 bool resolve(uint32_t target_ip, uint8_t out_mac[6]) {
     ArpEntry* entry = cache_find(target_ip);
@@ -215,7 +218,7 @@ void on_receive(const uint8_t* packet, size_t len) {
     }
 }
 
-void periodic() {
+void arp_periodic() {
     // Advance the software clock used for cache expiry (called ~1ms apart).
     ++now_ticks;
 }

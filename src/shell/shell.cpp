@@ -6,7 +6,16 @@
 #include "../memory/allocator.hpp"
 #include "../signals.hpp"
 #include "../drivers/vga.hpp"
+#include "../net/net.hpp"
+#include "../net/arp.hpp"
+#include "../net/dhcp.hpp"
+#include "../net/icmp.hpp"
+#include "../net/dns.hpp"
+#include "../net/tcp.hpp"
+#include "../drivers/e1000.hpp"
 namespace {
+using namespace Net;
+
 char line[256];
 char current_directory[48] = "/";
 bool equal(const char* a, const char* b) { size_t i=0; while(a[i] && b[i] && a[i]==b[i]) ++i; return a[i]==b[i]; }
@@ -31,14 +40,45 @@ void list(const char* path) {
     }
 }
 void number(unsigned value) { char digits[12]; size_t n=0; do { digits[n++]=static_cast<char>('0'+value%10); value/=10; } while(value && n<sizeof(digits)); while(n) Terminal::put(digits[--n]); }
+char* ip_string(uint32_t ip) { static char buf[16]; char* p=buf; unsigned o[4]={ (ip>>24)&0xFF,(ip>>16)&0xFF,(ip>>8)&0xFF,ip&0xFF }; for(int i=0;i<4;++i){ unsigned v=o[i]; if(v>=100){*p++='0'+v/100; v%=100;} if(v>=10){*p++='0'+v/10; v%=10;} *p++='0'+v; if(i<3)*p++='.'; } *p=0; return buf; }
+bool parse_ip(const char* text, uint32_t& out) { unsigned parts[4]; size_t part=0; unsigned value=0; bool digits=false; for(size_t i=0;;++i){ char c=text[i]; if(c>='0'&&c<='9'){ value=value*10+(unsigned)(c-'0'); if(value>255) return false; digits=true; } else if(c=='.'||c=='\0'){ if(!digits||part>3) return false; parts[part++]=value; value=0; digits=false; if(c=='\0') break; } else return false; } if(part!=4) return false; out=(parts[0]<<24)|(parts[1]<<16)|(parts[2]<<8)|parts[3]; return true; }
+bool strncmp_c(const char* a, const char* b, size_t n) { size_t i=0; while(i<n && a[i] && a[i]==b[i]) ++i; return i==n; }
+// frt syntax: frt -i -p <packets> <ip>  (COMMANDLIST.md, Networking)
+bool parse_frt(const char* text, uint32_t& out_ip, long& out_packets) {
+    while(*text==' ') ++text;
+    if(strncmp_c(text,"-i -p ",6)) { text+=6; }
+    else if(strncmp_c(text,"-i ",3)) { text+=3; }   // tolerate missing -p
+    else return false;
+    while(*text==' ') ++text;
+    long packets=0; bool digits=false;
+    while(*text>='0'&&*text<='9'){ packets=packets*10+(*text-'0'); if(packets>999) return false; ++text; digits=true; }
+    if(!digits) { packets=4; } else { while(*text==' ') ++text; }
+    if(*text=='\0') return false;
+    out_packets=packets;
+    return parse_ip(text,out_ip);
+}
 void command() {
     size_t start=0; while(line[start]==' ') ++start;
     if(!line[start]) return;
-    if(equal(line+start,"help")) { output("help ls [path] cd [path] pwd cat <file> mkdir <path> touch <file> rm <file> rmdir <dir> write <file> <text> ps free clear echo <text>"); return; }
+    if(equal(line+start,"help")) { output("commands: chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free clear echo help"); return; }
     if(equal(line+start,"pwd")) { output(current_directory); return; }
-    if(equal(line+start,"ls")) { list(current_directory); return; }
+    if(equal(line+start,"ls") || equal(line+start,"con")) { list(current_directory); return; }
     if(line[start]=='l' && line[start+1]=='s' && line[start+2]==' ') { char path[48]; resolve(line+start+3,path,sizeof(path)); list(path); return; }
-    if(equal(line+start,"cd")) { copy(current_directory,"/",sizeof(current_directory)); return; }
+    // con <path>: list the contents of a directory (COMMANDLIST.md)
+    if(strncmp_c(line+start,"con ",4)==0) { char path[48]; resolve(line+start+4,path,sizeof(path)); list(path); return; }
+    if(equal(line+start,"cd") || equal(line+start,"chd")) { copy(current_directory,"/",sizeof(current_directory)); return; }
+    // chd <path>: move into the next directory (COMMANDLIST.md)
+    if(strncmp_c(line+start,"chd ",4)==0 && strncmp_c(line+start,"chd ..",6)!=0) {
+        char path[48]; resolve(line+start+4,path,sizeof(path));
+        if(line[start+4]=='.' && line[start+5]=='.') {
+            size_t n=length(current_directory);
+            while(n>1 && current_directory[n-1]!='/') --n;
+            if(n>1) --n;
+            current_directory[n]=0;
+        } else if(FS::is_directory(path)) copy(current_directory,path,sizeof(current_directory));
+        else output("chd: not a directory");
+        return;
+    }
     if(line[start]=='c' && line[start+1]=='d' && line[start+2]==' ') {
         char path[48]; resolve(line+start+3,path,sizeof(path));
         if(line[start+3]=='.' && line[start+4]=='.') {
@@ -54,8 +94,14 @@ void command() {
     if(line[start]=='c' && line[start+1]=='a' && line[start+2]=='t' && line[start+3]==' ') { char path[48]; resolve(line+start+4,path,sizeof(path)); const char* content=FS::read_file(path); if(content) output(content); else output("cat: file not found"); return; }
     if(line[start]=='m' && line[start+1]=='k' && line[start+2]=='d' && line[start+3]=='i' && line[start+4]=='r' && line[start+5]==' ') { char path[48]; resolve(line+start+6,path,sizeof(path)); output(FS::create_directory(path)?"created":"mkdir failed"); return; }
     if(line[start]=='t' && line[start+1]=='o' && line[start+2]=='u' && line[start+3]=='c' && line[start+4]=='h' && line[start+5]==' ') { char path[48]; resolve(line+start+6,path,sizeof(path)); output(FS::create_file(path,"")?"created":"touch failed"); return; }
+    // cre / cre dir: create a file / directory (COMMANDLIST.md)
+    if(strncmp_c(line+start,"cre dir ",8)==0) { char path[48]; resolve(line+start+8,path,sizeof(path)); output(FS::create_directory(path)?"created":"cre dir failed"); return; }
+    if(strncmp_c(line+start,"cre ",4)==0) { char path[48]; resolve(line+start+4,path,sizeof(path)); output(FS::create_file(path,"")?"created":"cre failed"); return; }
     if(line[start]=='r' && line[start+1]=='m' && line[start+2]==' ') { char path[48]; resolve(line+start+3,path,sizeof(path)); output(FS::remove_file(path)?"removed":"rm failed"); return; }
     if(line[start]=='r' && line[start+1]=='m' && line[start+2]=='d' && line[start+3]=='i' && line[start+4]=='r' && line[start+5]==' ') { char path[48]; resolve(line+start+6,path,sizeof(path)); output(FS::remove_directory(path)?"removed":"rmdir failed"); return; }
+    // del [--dir]: remove a file / directory (COMMANDLIST.md)
+    if(strncmp_c(line+start,"del --dir ",10)==0) { char path[48]; resolve(line+start+10,path,sizeof(path)); output(FS::remove_directory(path)?"removed":"del --dir failed"); return; }
+    if(strncmp_c(line+start,"del ",4)==0) { char path[48]; resolve(line+start+4,path,sizeof(path)); output(FS::remove_file(path)?"removed":"del failed"); return; }
     if(line[start]=='w' && line[start+1]=='r' && line[start+2]=='i' && line[start+3]=='t' && line[start+4]=='e' && line[start+5]==' ') {
         const char* args=line+start+6; size_t n=0; while(args[n] && args[n]!=' ') ++n;
         if(!args[n]) { output("usage: write <file> <text>"); return; }
@@ -64,8 +110,73 @@ void command() {
         output(FS::write_file(path,reinterpret_cast<const uint8_t*>(text),length(text))?"written":"write failed"); return;
     }
     if(equal(line+start,"ps")) { Process::ProcessInfo info; for(size_t i=0;Process::info(i,info);++i) { number(info.pid); out(" "); output(info.name); } return; }
+    // sy stat / sy tsk: system stats / task manager (COMMANDLIST.md)
+    if(equal(line+start,"sy stat")) {
+        out("heap free: "); number(static_cast<unsigned>(Memory::free_bytes())); out(" bytes; fs free: "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes");
+        out("nic: "); output(Drivers::E1000::is_present()?"e1000 present":"none");
+        return;
+    }
+    if(equal(line+start,"sy tsk")) { Process::ProcessInfo info; for(size_t i=0;Process::info(i,info);++i) { number(info.pid); out(" "); output(info.name); } return; }
     if(equal(line+start,"free")) { out("heap free: "); number(static_cast<unsigned>(Memory::free_bytes())); out(" bytes; fs free: "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes"); return; }
     if(equal(line+start,"clear")) { VGA::writer.clear_screen(); return; }
+    if(equal(line+start,"icom --ip --view")) {
+        out("ip: "); output(ip_string(Net::ip_address()));
+        out("mask: "); output(ip_string(Net::ip_netmask()));
+        out("gw: "); output(ip_string(Net::ip_gateway()));
+        out("dns: "); output(ip_string(Net::ip_dns_server()));
+        out("dhcp: "); output(Dhcp::state()==Dhcp::State::Bound?"bound":Dhcp::state()==Dhcp::State::Idle?"idle":"negotiating");
+        return;
+    }
+    // frt = Fart, the ping-like command (COMMANDLIST.md: frt -i -p <packets> <ip>)
+    if(line[start]=='f' && line[start+1]=='r' && line[start+2]=='t') {
+        uint32_t target; long packets = 4;
+        if(!parse_frt(line+start+4, target, packets)) { output("usage: frt -i -p <packets> <ip>"); return; }
+        if(packets<1 || packets>16) { output("frt: packets must be 1..16"); return; }
+        for(long i=0;i<packets;++i) {
+            Icmp::ping(target,static_cast<uint16_t>(i),32);
+            uint64_t waited=0;
+            size_t before=Icmp::replies_received();
+            while(waited<2000) { Net::poll(); Net::periodic(); ++waited; if(Icmp::replies_received()>before) break; }
+            if(Icmp::replies_received()>before) output("reply"); else output("no reply");
+        }
+        return;
+    }
+    if(equal(line+start,"icom --list")) {
+        output(Drivers::E1000::is_present() ? "eth0: Intel 82540EM (e1000)" : "no network device found");
+        return;
+    }
+    if(line[start]=='i' && strncmp_c(line+start,"icom --ip --add ",16)==0) {
+        uint32_t new_ip;
+        if(!parse_ip(line+start+16,new_ip)) { output("usage: icom --ip --add a.b.c.d"); return; }
+        Net::set_ip_config(new_ip,Net::ip_netmask(),Net::ip_gateway(),Net::ip_dns_server());
+        Net::set_ip_config(new_ip,Net::ip_netmask(),Net::ip_gateway(),Net::ip_dns_server());
+        set_ip(new_ip); announce();
+        out("static ip set: "); output(ip_string(new_ip));
+        return;
+    }
+    if(equal(line+start,"ping")) {
+        uint32_t target; if(!parse_ip(line+start+5,target)) { output("usage: ping a.b.c.d"); return; }
+        output("pinging...");
+        for(uint16_t i=0;i<4;++i) {
+            Icmp::ping(target,i,32);
+            uint64_t waited=0;
+            size_t before=Icmp::replies_received();
+            while(waited<2000) { Net::poll(); Net::periodic(); ++waited; if(Icmp::replies_received()>before) break; }
+            if(Icmp::replies_received()>before) output("reply"); else output("no reply");
+        }
+        return;
+    }
+    if(equal(line+start,"curl --int") || equal(line+start,"curl --dd")) { output("curl: not implemented yet"); return; }
+    if(equal(line+start,"nslookup")) {
+        char name[128]; copy(name,line+start+9,sizeof(name));
+        if(!name[0]) { output("usage: nslookup <host>"); return; }
+        static uint16_t qid=1;
+        if(!Dns::query(name,++qid)) { output("dns: query failed"); return; }
+        while(Dns::poll_result()==Dns::Result::Pending) { Net::poll(); Net::periodic(); }
+        if(Dns::poll_result()==Dns::Result::Ok) { out(name); out(" -> "); output(ip_string(Dns::resolved_ip())); }
+        else output("dns: lookup failed");
+        return;
+    }
     output("unknown command; type help");
 }
 }
@@ -73,6 +184,13 @@ namespace Shell {
 void run() {
     Process::init(); Signals::init(); Terminal::init();
     output("Zanop terminal ready (type help)");
-    while(true) { out("zanop:"); out(current_directory); out("$ "); const size_t count=Terminal::read_line(line,sizeof(line)); if(count) command(); Process::yield(); }
+    while(true) {
+        Net::poll();      // drain NIC receive ring into the stack
+        Net::periodic();  // tick ARP/DHCP/TCP/DNS timers
+        out("zanop:"); out(current_directory); out("$ ");
+        const size_t count=Terminal::read_line(line,sizeof(line));
+        if(count) command();
+        Process::yield();
+    }
 }
 }

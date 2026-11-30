@@ -4,7 +4,9 @@
 #include "drivers/ata.hpp"
 #include "drivers/serial.hpp"
 #include "drivers/e1000.hpp"
+#include "net/net.hpp"
 #include "net/arp.hpp"
+#include "net/dhcp.hpp"
 #include "arch/x86_64/pic.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "memory/allocator.hpp"
@@ -17,18 +19,13 @@
 #include "posix/selftest.hpp"
 #endif
 #include "panic.hpp"
-#ifdef ZANOP_NO_GUI
-#include "../../zanop-desktop-os/shell/src/legacy_shell.hpp"
-#else
 #include "../../zanop-desktop-os/installer/src/installer.hpp"
 #include "../../zanop-desktop-os/compositor/src/surface.hpp"
 #include "../../zanop-desktop-os/shell/src/mod.hpp"
 #include "../../zanop-desktop-os/shell/src/legacy_shell.hpp"
-#endif
 
 namespace {
 
-#ifndef ZANOP_NO_GUI
 void draw_boot_progress(bool graphics, std::size_t percent, const char* status) {
     static bool text_initialized = false;
     static bool graphics_initialized = false;
@@ -80,35 +77,6 @@ void draw_boot_progress(bool graphics, std::size_t percent, const char* status) 
         VGA::writer.put_at(index + 10, 10, status[index]);
     }
 }
-#else
-// Server build: no compositor surface, so all progress goes to VGA text.
-void draw_boot_progress(bool, std::size_t percent, const char* status) {
-    static bool text_initialized = false;
-    if (!text_initialized) {
-        VGA::writer.clear_screen();
-        VGA::writer.put_at(2, 3, 'Z');
-        VGA::writer.put_at(3, 3, 'A');
-        VGA::writer.put_at(4, 3, 'N');
-        VGA::writer.put_at(5, 3, 'O');
-        VGA::writer.put_at(6, 3, 'P');
-        VGA::writer.put_at(8, 3, 'S');
-        VGA::writer.put_at(9, 3, 'E');
-        VGA::writer.put_at(10, 3, 'R');
-        VGA::writer.put_at(11, 3, 'V');
-        VGA::writer.put_at(12, 3, 'E');
-        VGA::writer.put_at(13, 3, 'R');
-        text_initialized = true;
-    }
-    for (std::size_t column = 0; column < 60; ++column) {
-        VGA::writer.put_at(column + 10, 10, ' ');
-        VGA::writer.put_at(column + 10, 12,
-                           column < 60 * percent / 100 ? '#' : '-');
-    }
-    for (std::size_t index = 0; status[index] != '\0' && index < 60; ++index) {
-        VGA::writer.put_at(index + 10, 10, status[index]);
-    }
-}
-#endif
 
 } // namespace
 
@@ -137,6 +105,7 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     Drivers::E1000::init();
     Net::init();
     Net::announce();
+    Net::Dhcp::request(); // DORA in background; static QEMU config is fallback
     draw_boot_progress(false, 78, "NETWORK READY");
     FS::init();
     posix::init_kernel();
@@ -146,15 +115,10 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
 #endif
     draw_boot_progress(false, 84, "FILESYSTEM READY");
 
-#ifdef ZANOP_NO_GUI
-    // Server build: framebuffer and installer plumbing are not linked in.
-    const bool has_gfx = false;
-#else
     bool has_gfx = Framebuffer::init(multiboot_info_addr);
     installer::set_system_memory(multiboot::usable_memory_bytes(multiboot_info_addr));
     const auto payload = multiboot::find_module(multiboot_info_addr, "ZANOP_PAYLOAD");
     if (payload) installer::set_boot_payload((*payload).data, (*payload).size);
-#endif
     if (has_gfx) {
         draw_boot_progress(true, 92, "FRAMEBUFFER READY");
         // width()/height() reflect whatever was ACTUALLY granted --
@@ -172,12 +136,8 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     if (has_gfx) Framebuffer::present();
     // Graphical desktop when a framebuffer was granted; the text shell
     // imported from zanop-kernel/src/shell as the fallback otherwise.
-#ifdef ZANOP_NO_GUI
-    legacy_shell::run();
-#else
     if (has_gfx) desktop_shell::run();
     else legacy_shell::run();
-#endif
 
     while (true) {
         __asm__ volatile("hlt");

@@ -1,4 +1,3 @@
-#include "../types.hpp"
 #include "users.hpp"
 #include "users_manager.hpp"
 
@@ -105,7 +104,7 @@ namespace users {
 	}
 	
 	bool pullUser(UserHandle handle, User& output) {
-		if (handle.slot >= MAX_USERS)
+		if (!handle.slot >= MAX_USERS)
 			return false;
 		if (!usersTable[handle.slot].isActive)
 			return false;

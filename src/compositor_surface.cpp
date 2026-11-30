@@ -3,6 +3,11 @@
 #include "framebuffer/framebuffer.hpp"
 // NOTE: relative path above assumes zanop-desktop-os and zanop-kernel
 // sit as sibling folders. Adjust if your local layout differs.
+//
+// memcpy comes from types.hpp (included transitively via surface.hpp),
+// which defines it as an inline C++ function -- redefining it here with
+// C linkage previously broke the build with "declaration of 'memcpy' has
+// a different language linkage".
 
 namespace surface {
 
